@@ -886,5 +886,195 @@ loadLocal();render();checkNotify();
 setInterval(()=>checkNotify(),60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkNotify();if(['home','ret'].includes(V.screen))render();}});
 </script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>window.HARMO_CFG={"SUPABASE_URL": "https://SEU-PROJETO.supabase.co", "SUPABASE_ANON_KEY": "COLE_AQUI"};</script>
+<script>
+/* Harmonização · camada Supabase (login + dados + imagens)
+   Carregar DEPOIS do script principal do index.html. */
+(() => {
+  const CFG = window.HARMO_CFG || {};
+  if (!window.supabase || !CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes('SEU-PROJETO')) {
+    console.warn('Supabase não configurado: app segue só com armazenamento local.');
+    return;
+  }
+  const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+  const KINDS = ['patients','sessions','retornos','stock','appts','tx','protocols','photos','evolutions','plans','budgets'];
+  const BUCKET = 'imagens';
+  const TB = k => 'harmo_' + k;
+  const rid = (k, o) => (k === 'protocols' ? o.key : o.id);
+  let USER = null, snap = {}, cfgSnap = '', timer = null, pushing = false, again = false, failed = false;
+
+  /* ---------- tela de login ---------- */
+  function gate(msg) {
+    let el = document.getElementById('gate');
+    if (!el) { el = document.createElement('div'); el.id = 'gate'; document.body.appendChild(el); }
+    el.style.cssText = 'position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:20px;background:radial-gradient(800px 400px at 20% -10%,rgba(212,162,76,.45),transparent 70%),#2d1a11';
+    el.innerHTML = `<div class="card" style="width:100%;max-width:400px">
+      <p class="lab">Harmonização</p><h2 style="font-family:'Playfair Display',serif;margin-bottom:6px">Gestão clínica</h2>
+      <p class="muted" style="margin:0 0 6px;font-size:13px">Acesso restrito. Entre para abrir os prontuários.</p>
+      <label class="f">E-mail</label><input id="g_email" type="email" autocomplete="username">
+      <label class="f">Senha</label><input id="g_pass" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')HARMO.login()">
+      <p id="g_msg" class="hint" style="color:var(--red)">${msg || ''}</p>
+      <div class="actions"><button class="btn line" onclick="HARMO.signup()">Criar conta</button><button class="btn" onclick="HARMO.login()">Entrar</button></div></div>`;
+  }
+  const ungate = () => { const e = document.getElementById('gate'); if (e) e.remove(); };
+  const gmsg = t => { const e = document.getElementById('g_msg'); if (e) e.textContent = t; };
+  const cred = () => ({ email: document.getElementById('g_email').value.trim(), password: document.getElementById('g_pass').value });
+
+  async function login() {
+    gmsg('Entrando…');
+    const { error } = await sb.auth.signInWithPassword(cred());
+    if (error) return gmsg('E-mail ou senha incorretos.');
+    boot();
+  }
+  async function signup() {
+    const c = cred();
+    if (!c.email || c.password.length < 6) return gmsg('Informe e-mail e senha (mín. 6 caracteres).');
+    gmsg('Criando conta…');
+    const { data, error } = await sb.auth.signUp(c);
+    if (error) return gmsg(error.message);
+    if (!data.session) return gmsg('Conta criada. Confirme o e-mail e entre.');
+    boot();
+  }
+  async function logout() {
+    await flush();
+    await sb.auth.signOut();
+    try { localStorage.removeItem(LS); indexedDB.deleteDatabase('harmo_img'); } catch (e) {}
+    location.reload();
+  }
+
+  /* ---------- leitura (pull) ---------- */
+  async function pullKind(k) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from(TB(k)).select('data').order('created_at').range(from, from + 999);
+      if (error) throw error;
+      out.push(...data.map(r => r.data));
+      if (data.length < 1000) break;
+    }
+    return out;
+  }
+  async function pull() {
+    const remote = {};
+    let total = 0;
+    for (const k of KINDS) { remote[k] = await pullKind(k); total += remote[k].length; }
+    const { data: c } = await sb.from('harmo_cfg').select('data').maybeSingle();
+    if (c && c.data) total += Object.keys(c.data).length ? 1 : 0;
+
+    const localHasData = KINDS.some(k => k !== 'protocols' && (S[k] || []).length);
+    if (total === 0 && localHasData) {
+      // primeira conta: sobe o que já existia neste aparelho
+      snap = {}; cfgSnap = '';
+      toast('Enviando dados deste aparelho para a nuvem…');
+    } else {
+      S = { ...EMPTY(), ...remote, cfg: (c && c.data) || {} };
+      if (!S.protocols.length) S.protocols = JSON.parse(JSON.stringify(DEF_PROT));
+      snap = {};
+      KINDS.forEach(k => { snap[k] = {}; (remote[k] || []).forEach(o => { snap[k][rid(k, o)] = JSON.stringify(o); }); });
+      cfgSnap = JSON.stringify((c && c.data) || {});
+      try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {}
+    }
+    persist();
+    render();
+  }
+
+  /* ---------- gravação (push com diff) ---------- */
+  async function push() {
+    if (!USER) return;
+    if (pushing) { again = true; return; }
+    pushing = true;
+    try {
+      const now = new Date().toISOString();
+      for (const k of KINDS) {
+        const cur = {}, old = snap[k] || (snap[k] = {});
+        (S[k] || []).forEach(o => { const i = rid(k, o); if (i) cur[i] = o; });
+        const up = [], del = [];
+        for (const [i, o] of Object.entries(cur)) {
+          const j = JSON.stringify(o);
+          if (old[i] !== j) up.push({ id: i, user_id: USER, patient_id: o.patient_id || (k === 'patients' ? o.id : null), data: o, updated_at: now, _j: j });
+        }
+        for (const i of Object.keys(old)) if (!(i in cur)) del.push(i);
+        for (let n = 0; n < up.length; n += 200) {
+          const part = up.slice(n, n + 200);
+          const { error } = await sb.from(TB(k)).upsert(part.map(({ _j, ...r }) => r), { onConflict: 'user_id,id' });
+          if (error) throw error;
+          part.forEach(r => { old[r.id] = r._j; });
+        }
+        for (let n = 0; n < del.length; n += 200) {
+          const part = del.slice(n, n + 200);
+          const { error } = await sb.from(TB(k)).delete().eq('user_id', USER).in('id', part);
+          if (error) throw error;
+          part.forEach(i => delete old[i]);
+        }
+      }
+      const cj = JSON.stringify(S.cfg || {});
+      if (cj !== cfgSnap) {
+        const { error } = await sb.from('harmo_cfg').upsert({ user_id: USER, data: S.cfg || {}, updated_at: now });
+        if (error) throw error;
+        cfgSnap = cj;
+      }
+      failed = false;
+    } catch (e) {
+      console.error(e);
+      if (!failed) toast('Sem conexão com a nuvem. Tentando de novo…', true);
+      failed = true;
+      clearTimeout(timer); timer = setTimeout(push, 10000);
+    } finally {
+      pushing = false;
+      if (again) { again = false; push(); }
+    }
+  }
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(push, 800); };
+  const flush = async () => { clearTimeout(timer); await push(); };
+
+  // persist() original grava no localStorage; agora também agenda o envio
+  window.persist = function () {
+    try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) { toast('Armazenamento local cheio. A nuvem continua salvando.', true); }
+    schedule();
+  };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+
+  /* ---------- imagens no Storage ---------- */
+  const _put = imgPut, _get = imgGet, _del = imgDel;
+  window.imgPut = async function (id, blob) {
+    await _put(id, blob);
+    if (!USER) return;
+    const { error } = await sb.storage.from(BUCKET).upload(USER + '/' + id, blob, { upsert: true, contentType: 'image/jpeg' });
+    if (error) { console.error(error); toast('Imagem salva só neste aparelho (falha no envio).', true); }
+  };
+  window.imgGet = async function (id) {
+    let b = await _get(id);
+    if (b || !USER) return b;
+    const { data, error } = await sb.storage.from(BUCKET).download(USER + '/' + id);
+    if (error || !data) return undefined;
+    await _put(id, data);
+    return data;
+  };
+  window.imgDel = async function (id) {
+    if (!id) return;
+    await _del(id);
+    if (USER) sb.storage.from(BUCKET).remove([USER + '/' + id]).catch(() => {});
+  };
+
+  /* ---------- botão Sair no menu "Gestão" ---------- */
+  const _more = scrMore;
+  window.scrMore = () => _more() +
+    `<button class="btn line block mt" onclick="HARMO.logout()">Sair${USER ? '' : ''}</button>`;
+
+  /* ---------- início ---------- */
+  async function boot() {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) return gate();
+    USER = data.session.user.id;
+    try { await pull(); ungate(); }
+    catch (e) { console.error(e); ungate(); toast('Não foi possível carregar da nuvem. Usando dados locais.', true); }
+  }
+  sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { USER = null; gate(); } });
+  window.HARMO = { login, signup, logout, sync: flush };
+  gate();      // cobre a tela até confirmar a sessão
+  boot();
+})();
+
+</script>
 </body>
 </html>
