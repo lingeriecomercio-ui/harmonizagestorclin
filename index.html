@@ -886,23 +886,65 @@ loadLocal();render();checkNotify();
 setInterval(()=>checkNotify(),60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkNotify();if(['home','ret'].includes(V.screen))render();}});
 </script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script>window.HARMO_CFG={"SUPABASE_URL": "https://SEU-PROJETO.supabase.co", "SUPABASE_ANON_KEY": "COLE_AQUI"};</script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
+<script>window.HARMO_CFG={"SUPABASE_URL": "https://timbqkiztiexswfieiyp.supabase.co", "SUPABASE_ANON_KEY": "sb_publishable_9-KYxR6WVDugILA8lNQWCw_uGDV2bzJ"};</script>
 <script>
 /* Harmonização · camada Supabase (login + dados + imagens)
    Carregar DEPOIS do script principal do index.html. */
 (() => {
-  const CFG = window.HARMO_CFG || {};
-  if (!window.supabase || !CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes('SEU-PROJETO')) {
-    console.warn('Supabase não configurado: app segue só com armazenamento local.');
+  const C0 = window.HARMO_CFG || {};
+  const okCfg = c => c && /^https:\/\/.+\..+/.test(c.SUPABASE_URL || '') && !String(c.SUPABASE_URL).includes('SEU-PROJETO') && (c.SUPABASE_ANON_KEY || '').length > 40;
+  let CFG = okCfg(C0) ? C0 : null;
+  if (!CFG) { try { const s = JSON.parse(localStorage.getItem('harmo_cfg') || 'null'); if (okCfg(s)) CFG = s; } catch (e) {} }
+
+  function warn(t) {
+    const w = document.createElement('div'); w.id = 'cloud';
+    w.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:90;padding:6px 12px;border-radius:999px;font:700 12px sans-serif;background:#fbe4e8;color:#b4324a';
+    w.textContent = t; document.body.appendChild(w);
+  }
+  if (!window.supabase) { warn('⚠ Sem nuvem: a biblioteca Supabase não carregou (verifique a internet ou bloqueador de anúncios).'); return; }
+
+  if (!CFG) {
+    // Tela de conexão: a pessoa cola a URL e a chave uma única vez neste navegador
+    window.HARMO_SETUP = () => {
+      const u = document.getElementById('s_url').value.trim().replace(/\/+$/, '');
+      const k = document.getElementById('s_key').value.trim();
+      const m = document.getElementById('s_msg');
+      if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(u)) return (m.textContent = 'A URL deve ser parecida com https://abcdefg.supabase.co');
+      if (k.length < 40) return (m.textContent = 'A chave parece incompleta. Copie a chave "anon public" inteira.');
+      localStorage.setItem('harmo_cfg', JSON.stringify({ SUPABASE_URL: u, SUPABASE_ANON_KEY: k }));
+      location.reload();
+    };
+    const el = document.createElement('div'); el.id = 'gate';
+    el.style.cssText = 'position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:20px;overflow:auto;background:radial-gradient(800px 400px at 20% -10%,rgba(212,162,76,.45),transparent 70%),#2d1a11';
+    el.innerHTML = `<div class="card" style="width:100%;max-width:460px">
+      <p class="lab">Primeiro acesso</p><h2 style="font-family:'Playfair Display',serif;margin-bottom:6px">Conectar ao banco de dados</h2>
+      <p class="muted" style="margin:0 0 6px;font-size:13px">No Supabase, abra <b>Project Settings &gt; API</b> e copie os dois itens abaixo. Isso é feito só uma vez neste aparelho.</p>
+      <label class="f">Project URL</label><input id="s_url" placeholder="https://xxxx.supabase.co" autocomplete="off">
+      <label class="f">Chave "anon public"</label><textarea id="s_key" rows="3" placeholder="eyJ..."></textarea>
+      <p id="s_msg" class="hint" style="color:var(--red)"></p>
+      <button class="btn block" onclick="HARMO_SETUP()">Conectar</button></div>`;
+    document.body.appendChild(el);
     return;
   }
+
   const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
   const KINDS = ['patients','sessions','retornos','stock','appts','tx','protocols','photos','evolutions','plans','budgets'];
   const BUCKET = 'imagens';
   const TB = k => 'harmo_' + k;
   const rid = (k, o) => (k === 'protocols' ? o.key : o.id);
   let USER = null, snap = {}, cfgSnap = '', timer = null, pushing = false, again = false, failed = false;
+
+  /* ---------- indicador de nuvem (mostra o erro real) ---------- */
+  function cloud(txt, err) {
+    let b = document.getElementById('cloud');
+    if (!b) { b = document.createElement('div'); b.id = 'cloud';
+      b.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:90;max-width:80vw;padding:6px 12px;border-radius:999px;font:700 12px Manrope,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.2)';
+      document.body.appendChild(b); }
+    b.textContent = txt;
+    b.style.background = err ? '#fbe4e8' : '#dcefe3';
+    b.style.color = err ? '#b4324a' : '#2f7a4f';
+  }
 
   /* ---------- tela de login ---------- */
   function gate(msg) {
@@ -982,7 +1024,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkNoti
   async function push() {
     if (!USER) return;
     if (pushing) { again = true; return; }
-    pushing = true;
+    pushing = true; cloud('☁ Salvando…');
     try {
       const now = new Date().toISOString();
       for (const k of KINDS) {
@@ -1013,10 +1055,11 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkNoti
         if (error) throw error;
         cfgSnap = cj;
       }
-      failed = false;
+      failed = false; cloud('☁ Salvo na nuvem');
     } catch (e) {
       console.error(e);
-      if (!failed) toast('Sem conexão com a nuvem. Tentando de novo…', true);
+      cloud('⚠ Erro ao salvar: ' + (e.message || e.code || e), true);
+      if (!failed) toast('Erro ao salvar na nuvem: ' + (e.message || e), true);
       failed = true;
       clearTimeout(timer); timer = setTimeout(push, 10000);
     } finally {
@@ -1066,8 +1109,8 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkNoti
     const { data } = await sb.auth.getSession();
     if (!data.session) return gate();
     USER = data.session.user.id;
-    try { await pull(); ungate(); }
-    catch (e) { console.error(e); ungate(); toast('Não foi possível carregar da nuvem. Usando dados locais.', true); }
+    try { await pull(); ungate(); cloud('☁ Conectado'); }
+    catch (e) { console.error(e); ungate(); cloud('⚠ Erro ao carregar: ' + (e.message || e), true); }
   }
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { USER = null; gate(); } });
   window.HARMO = { login, signup, logout, sync: flush };
